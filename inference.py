@@ -1,69 +1,113 @@
+"""Compose independently trained Artist-LoRA adapters and save one PNG per seed."""
+
 import argparse
+import itertools
+import re
+from pathlib import Path
 
-import torch
-from diffusers import StableDiffusionXLPipeline, AutoencoderKL
-
-from utils import BLOCKS, filter_lora, scale_lora
-
-
-def parse_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--prompt", type=str, required=True, help="Artist-LoRA prompt"
-    )
-    parser.add_argument(
-        "--output_path", type=str, required=True, help="path to save the images"
-    )
-    parser.add_argument(
-        "--content_LoRA", type=str, default=None, help="path for the content Artist-LoRA"
-    )
-    parser.add_argument(
-        "--style_LoRA", type=str, default=None, help="path for the style Artist-LoRA"
-    )
-    parser.add_argument(
-        "--content_alpha", type=float, default=1., help="alpha parameter to scale the content Artist-LoRA weights"
-    )
-    parser.add_argument(
-        "--style_alpha", type=float, default=1., help="alpha parameter to scale the style Artist-LoRA weights"
-    )
-    parser.add_argument(
-        "--num_images_per_prompt", type=int, default=4, help="number of images per prompt"
-    )
-    return parser.parse_args()
+from utils import BLOCKS, MODEL, MODEL_REVISION, VAE, filter_lora, scale_lora
 
 
-if __name__ == '__main__':
+def checkpoint(value):
+    path = Path(value).expanduser()
+    if path.is_dir():
+        path = path / "pytorch_lora_weights.safetensors"
+    if not path.is_file() or path.suffix != ".safetensors":
+        raise argparse.ArgumentTypeError(f"Expected a local LoRA .safetensors file at {path}")
+    return path
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--negative_prompt", default="")
+    parser.add_argument("--output_path", type=Path, required=True, help="PNG output directory")
+    for role, default in (("content", 1.0), ("style", 2.0)):
+        parser.add_argument(f"--{role}_LoRA", type=checkpoint, help="Training directory or .safetensors file")
+        parser.add_argument(f"--{role}_alpha", type=float, default=default, help=f"Scale (default {default})")
+    parser.add_argument("--pretrained_model_name_or_path", default=MODEL)
+    parser.add_argument("--pretrained_vae_model_name_or_path", default=VAE)
+    parser.add_argument("--height", type=int, default=1024)
+    parser.add_argument("--width", type=int, default=1024)
+    parser.add_argument("--num_inference_steps", type=int, default=30)
+    parser.add_argument("--guidance_scale", type=float, default=5.0)
+    seeds = parser.add_mutually_exclusive_group()
+    seeds.add_argument("--seed", type=int, default=0, help="First consecutive seed (default 0)")
+    seeds.add_argument("--seeds", type=int, nargs="+", help="Explicit list of seeds")
+    parser.add_argument("--num_images_per_prompt", type=int, help="Number of consecutive seeds (default 4)")
+    args = parser.parse_args(argv)
+    if not (args.content_LoRA or args.style_LoRA):
+        parser.error("Provide --content_LoRA, --style_LoRA, or both")
+    if args.num_inference_steps <= 0 or any(n <= 0 or n % 8 for n in (args.height, args.width)):
+        parser.error("Use positive steps and image dimensions that are positive multiples of 8")
+    if args.seeds is None:
+        if args.num_images_per_prompt is None:
+            args.num_images_per_prompt = 4
+        if args.num_images_per_prompt <= 0:
+            parser.error("--num_images_per_prompt must be positive")
+        args.seeds = range(args.seed, args.seed + args.num_images_per_prompt)
+    elif args.num_images_per_prompt not in (None, len(args.seeds)):
+        parser.error("--num_images_per_prompt must match the number of explicit seeds")
+    return args
+
+
+def create_pipeline(args):
+    import torch
+    from diffusers import AutoencoderKL, EulerDiscreteScheduler, StableDiffusionXLPipeline
+
+    vae = AutoencoderKL.from_pretrained(args.pretrained_vae_model_name_or_path, torch_dtype=torch.float16)
+    model = args.pretrained_model_name_or_path
+    revision = MODEL_REVISION if model == MODEL else None
+    pipe = StableDiffusionXLPipeline.from_pretrained(
+        model, revision=revision, vae=vae, torch_dtype=torch.float16
+    ).to("cuda")
+    pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
+    return pipe
+
+
+def load_adapters(pipe, args):
+    merged = {}
+    for role, blocks in BLOCKS.items():
+        path = getattr(args, f"{role}_LoRA")
+        if path is None:
+            continue
+        state, _ = pipe.lora_state_dict(str(path.parent), weight_name=path.name, local_files_only=True)
+        merged.update(scale_lora(filter_lora(state, blocks), getattr(args, f"{role}_alpha")))
+    pipe.load_lora_into_unet(merged, None, pipe.unet)
+
+
+def save_png(image, folder, stem):
+    for i in itertools.count():
+        path = folder / (f"{stem}_{i}.png" if i else f"{stem}.png")
+        try:
+            with path.open("xb") as output:
+                image.save(output, format="PNG")
+            return path
+        except FileExistsError:
+            continue
+
+
+def generate(pipe, args):
+    import torch
+
+    args.output_path.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^a-zA-Z0-9_-]+", "_", args.prompt)[:72].strip("_") or "image"
+    for seed in args.seeds:
+        image = pipe(
+            prompt=args.prompt,
+            negative_prompt=args.negative_prompt,
+            height=args.height,
+            width=args.width,
+            guidance_scale=args.guidance_scale,
+            num_inference_steps=args.num_inference_steps,
+            num_images_per_prompt=1,
+            generator=torch.Generator(device="cuda").manual_seed(seed),
+        ).images[0]
+        print(save_png(image, args.output_path, f"{name}_seed{seed}"))
+
+
+if __name__ == "__main__":
     args = parse_args()
-    vae = AutoencoderKL.from_pretrained("madebyollin/sdxl-vae-fp16-fix", torch_dtype=torch.float16)
-    pipeline = StableDiffusionXLPipeline.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0",
-                                                         vae=vae,
-                                                         torch_dtype=torch.float16).to("cuda")
-    
-
-    # Get Content B-LoRA SD
-    if args.content_LoRA is not None:
-        content_LoRA_sd, _ = pipeline.lora_state_dict(args.content_LoRA)
-        content_LoRA = filter_lora(content_LoRA_sd, BLOCKS['content'])
-        content_LoRA = scale_lora(content_LoRA, args.content_alpha)
-    else:
-        content_LoRA = {}
-
-    # Get Style B-LoRA SD
-    if args.style_LoRA is not None:
-        style_LoRA_sd, _ = pipeline.lora_state_dict(args.style_LoRA)
-        style_LoRA = filter_lora(style_LoRA_sd, BLOCKS['style'])
-        style_LoRA = scale_lora(style_LoRA, args.style_alpha)
-    else:
-        style_LoRA = {}
-
-    # Merge B-LoRAs SD
-    res_lora = {**content_LoRA, **style_LoRA}
-
-    # Load
-    pipeline.load_lora_into_unet(res_lora, None, pipeline.unet)
-
-    seed = 4
-    for i in range(0, seed):
-        generator = torch.Generator(device="cuda").manual_seed(i)
-        img = pipeline(args.prompt, generator=generator, num_images_per_prompt=args.num_images_per_prompt).images[0]
-        img.save(f'{args.output_path}/{args.prompt}_{i}.jpg')
+    pipeline = create_pipeline(args)
+    load_adapters(pipeline, args)
+    generate(pipeline, args)

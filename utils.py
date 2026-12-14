@@ -1,46 +1,46 @@
-from typing import Optional
+"""Block selection and scaling for native Diffusers LoRA checkpoints."""
+
+import math
+
+MODEL = "stabilityai/stable-diffusion-xl-base-1.0"
+MODEL_REVISION = "462165984030d82259a11f4367a4eed129e94a7b"
+VAE = "madebyollin/sdxl-vae-fp16-fix"
+
 
 BLOCKS = {
-    'content': ['unet.up_blocks.0.attentions.0'],
-    'style': ['unet.up_blocks.0.attentions.1'],
+    "content": ["unet.up_blocks.0.attentions.0"],
+    "style": ["unet.up_blocks.0.attentions.1"],
 }
 
 
 def is_belong_to_blocks(key, blocks):
-    try:
-        for g in blocks:
-            if g in key:
-                return True
-        return False
-    except Exception as e:
-        raise type(e)(f'failed to is_belong_to_block, due to: {e}')
+    return any(key.startswith(block + ".") for block in blocks)
 
 
 def filter_lora(state_dict, blocks_):
-    try:
-        return {k: v for k, v in state_dict.items() if is_belong_to_blocks(k, blocks_)}
-    except Exception as e:
-        raise type(e)(f'failed to filter_lora, due to: {e}')
+    """Extract complete projection pairs for the requested attention blocks."""
+    selected = {k: v for k, v in state_dict.items() if is_belong_to_blocks(k, blocks_)}
+    if not selected:
+        raise ValueError(f"No LoRA weights found for {blocks_}")
+    up = {key.removesuffix(".up.weight") for key in selected if key.endswith(".up.weight")}
+    down = {key.removesuffix(".down.weight") for key in selected if key.endswith(".down.weight")}
+    if not up or up != down or len(selected) != 2 * len(up):
+        raise ValueError(f"Expected matched Diffusers up/down weight pairs for {blocks_}")
+    return selected
 
 
 def scale_lora(state_dict, alpha):
-    try:
-        return {k: v * alpha for k, v in state_dict.items()}
-    except Exception as e:
-        raise type(e)(f'failed to scale_lora, due to: {e}')
+    """Apply alpha once to the update (alpha * up) @ down."""
+    if not math.isfinite(alpha):
+        raise ValueError("LoRA scale must be finite")
+    return {k: v * alpha if k.endswith(".up.weight") else v for k, v in state_dict.items()}
 
 
 def get_target_modules(unet, blocks=None):
-    try:
-        if not blocks:
-            blocks = [('.').join(blk.split('.')[1:]) for blk in BLOCKS['content'] + BLOCKS['style']]
-
-        attns = [attn_processor_name.rsplit('.', 1)[0] for attn_processor_name, _ in unet.attn_processors.items() if
-                 is_belong_to_blocks(attn_processor_name, blocks)]
-
-        target_modules = [f'{attn}.{mat}' for mat in ["to_k", "to_q", "to_v", "to_out.0"] for attn in attns]
-        return target_modules
-    except Exception as e:
-        raise type(e)(f'failed to get_target_modules, due to: {e}')
-
-
+    if not blocks:
+        blocks = [b.removeprefix("unet.") for group in BLOCKS.values() for b in group]
+    attns = [
+        name.rsplit(".", 1)[0] for name in unet.attn_processors
+        if is_belong_to_blocks(name, blocks)
+    ]
+    return [f"{attn}.{mat}" for attn in attns for mat in ("to_q", "to_k", "to_v", "to_out.0")]

@@ -1,0 +1,31 @@
+# Local Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.cache/
+.env
+.DS_Store
+
+# Local datasets, generated images and training logs
+/data/
+/dataset/
+/outputs/
+/results/
+/logs/
+/runs/
+/wandb/
+
+# Downloaded weights and trained adapters
+/models/
+/checkpoints/
+/checkpoint-*/
+*.ckpt
+*.safetensors
+*.pth
+*.pt
+*.bin
