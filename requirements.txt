@@ -13,7 +13,3 @@ accelerate==1.5.2
 huggingface-hub==0.25.2
 safetensors==0.5.3
 tokenizers==0.19.1
-
-# Optional integrations for 8-bit optimization and experiment tracking:
-# bitsandbytes==0.45.3
-# wandb==0.19.8
