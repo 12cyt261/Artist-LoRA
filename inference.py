@@ -1,5 +1,3 @@
-"""Compose independently trained Artist-LoRA adapters and save one PNG per seed."""
-
 import argparse
 import itertools
 import re
