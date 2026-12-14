@@ -3,7 +3,6 @@
 import math
 
 MODEL = "stabilityai/stable-diffusion-xl-base-1.0"
-MODEL_REVISION = "462165984030d82259a11f4367a4eed129e94a7b"
 VAE = "madebyollin/sdxl-vae-fp16-fix"
 
 
@@ -30,7 +29,6 @@ def filter_lora(state_dict, blocks_):
 
 
 def scale_lora(state_dict, alpha):
-    """Apply alpha once to the update (alpha * up) @ down."""
     if not math.isfinite(alpha):
         raise ValueError("LoRA scale must be finite")
     return {k: v * alpha if k.endswith(".up.weight") else v for k, v in state_dict.items()}
