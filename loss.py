@@ -1,5 +1,3 @@
-"""Content and style objectives for epsilon-predicting SDXL models."""
-
 import math
 
 import torch
@@ -14,7 +12,6 @@ def clean_prediction(noisy, predicted_noise, alphas_cumprod, timesteps):
 
 
 def _density(samples, grid, bandwidth, epsilon):
-    # Chunk the bin dimension to bound the size of each kernel evaluation.
     values = []
     for chunk in grid.split(50):
         u = (chunk[:, None] - samples[None, :]) / bandwidth
