@@ -92,3 +92,8 @@ the up-projection once so the update is proportional to the requested scale.
 
 The trainer adapts the Hugging Face Diffusers SDXL DreamBooth training example.
 The attention-block selection follows [B-LoRA](https://github.com/yardenfren1996/B-LoRA).
+
+## Datasets
+
+- Content images: DreamBooth dataset.
+- Style images: StyleDrop dataset.
